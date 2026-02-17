@@ -1,0 +1,458 @@
+{% extends "base.html" %}
+
+{% block content %}
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface"></script>
+
+<div class="flex flex-col lg:flex-row gap-6">
+    <!-- Exam Area -->
+    <div class="w-full lg:w-2/3">
+        <div class="bg-white shadow sm:rounded-lg mb-6">
+            <div class="px-4 py-5 sm:px-6">
+                <h3 class="text-lg leading-6 font-medium text-gray-900">{{ exam.title }}</h3>
+                <p class="mt-1 max-w-2xl text-sm text-gray-500">Time Remaining: <span id="timer">--:--</span></p>
+            </div>
+            <div class="px-4 py-5 sm:p-6">
+                <form method="post" id="exam-form">
+                    {% csrf_token %}
+                    
+                    <div id="questions-container">
+                        {% for question in exam.questions.all %}
+                        <div class="question-item {% if not forloop.first %}hidden{% endif %}" data-index="{{ forloop.counter0 }}">
+                            <div class="flex justify-between items-center mb-4 border-b pb-2">
+                                <span class="text-sm font-bold text-indigo-600">Question {{ forloop.counter }} / {{ exam.questions.count }}</span>
+                            </div>
+
+                            {% if question.image %}
+                            <div class="mb-6 flex justify-center">
+                                <img src="{{ question.image.url }}" alt="Question Image" class="max-h-[500px] w-auto rounded-lg shadow-lg border border-gray-200">
+                            </div>
+                            {% endif %}
+
+                            <p class="font-medium text-gray-900 mb-6 text-lg">{{ question.text }}</p>
+                            
+                            <div class="space-y-3 ml-2">
+                                {% for choice in question.choices.all %}
+                                <div class="flex items-center p-3 border rounded-lg hover:bg-gray-50 cursor-pointer" onclick="document.getElementById('choice_{{ choice.id }}').click()">
+                                    <input id="choice_{{ choice.id }}" name="question_{{ question.id }}" value="{{ choice.id }}" type="radio" class="focus:ring-indigo-500 h-5 w-5 text-indigo-600 border-gray-300">
+                                    <label for="choice_{{ choice.id }}" class="ml-3 block text-base font-medium text-gray-700 cursor-pointer w-full">
+                                        {{ choice.text }}
+                                    </label>
+                                </div>
+                                {% endfor %}
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+
+                    <div class="mt-8 flex justify-between pt-4 border-t">
+                        <button type="button" id="prev-btn" class="inline-flex justify-center py-2 px-4 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 hidden">
+                            Previous
+                        </button>
+                        
+                        <button type="button" id="next-btn" class="inline-flex justify-center py-2 px-4 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500">
+                            Next
+                        </button>
+
+                        <button type="submit" id="submit-btn" class="inline-flex justify-center py-2 px-4 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 hidden">
+                            Submit Exam
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Monitoring Area -->
+    <div class="w-full lg:w-1/3">
+        <div class="bg-white shadow sm:rounded-lg p-4 sticky top-6">
+            <h4 class="text-md font-bold mb-2">Proctoring Active</h4>
+            <div class="relative bg-black rounded-lg overflow-hidden aspect-video">
+                <video id="webcam" autoplay playsinline muted class="w-full h-full object-cover"></video>
+                <canvas id="face-overlay" class="absolute top-0 left-0 w-full h-full pointer-events-none"></canvas>
+                <div class="absolute top-2 right-2 flex space-x-1">
+                    <div class="w-3 h-3 bg-red-500 rounded-full animate-pulse"></div>
+                </div>
+            </div>
+            <p class="text-xs text-gray-500 mt-2 text-center">Your camera is being monitored for fair play.</p>
+            <canvas id="snapshot-canvas" class="hidden"></canvas>
+            <div id="status-log" class="mt-4 text-xs font-mono text-gray-400 h-24 overflow-y-auto p-2 bg-gray-900 rounded">
+                System ready...
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const video = document.getElementById('webcam');
+    const canvas = document.getElementById('snapshot-canvas');
+    const statusLog = document.getElementById('status-log');
+    const submissionId = "{{ submission.id }}";
+    
+    // Navigation Logic
+    let currentIndex = 0;
+    const questions = document.querySelectorAll('.question-item');
+    const totalQuestions = questions.length;
+    const prevBtn = document.getElementById('prev-btn');
+    const nextBtn = document.getElementById('next-btn');
+    const submitBtn = document.getElementById('submit-btn');
+
+    function showQuestion(index) {
+        if (index < 0 || index >= totalQuestions) return;
+        
+        // Hide all
+        questions.forEach(q => q.classList.add('hidden'));
+        
+        // Show current
+        questions[index].classList.remove('hidden');
+        currentIndex = index;
+        
+        // Button State
+        prevBtn.classList.toggle('hidden', currentIndex === 0);
+        
+        if (currentIndex === totalQuestions - 1) {
+            nextBtn.classList.add('hidden');
+            submitBtn.classList.remove('hidden');
+        } else {
+            nextBtn.classList.remove('hidden');
+            submitBtn.classList.add('hidden');
+        }
+        
+        // Scroll to top of question area
+        document.getElementById('questions-container').scrollIntoView({ behavior: 'smooth' });
+    }
+
+    prevBtn.addEventListener('click', () => showQuestion(currentIndex - 1));
+    nextBtn.addEventListener('click', () => showQuestion(currentIndex + 1));
+
+    // Initialize state
+    if (totalQuestions > 0) {
+        showQuestion(0);
+    } else {
+        // Fallback if no questions
+        submitBtn.classList.remove('hidden');
+        nextBtn.classList.add('hidden');
+    }
+    
+    // Timer Logic
+    const endTime = {{ end_time|date:"U" }} * 1000; 
+
+    function updateTimer() {
+        const now = new Date().getTime();
+        const distance = endTime - now;
+
+        const timerElement = document.getElementById("timer");
+
+        if (distance < 0) {
+            clearInterval(timerInterval);
+            timerElement.innerHTML = "00:00";
+            alert("Time is up! Submitting exam...");
+            document.getElementById("exam-form").submit();
+            return;
+        }
+
+        const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
+        const seconds = Math.floor((distance % (1000 * 60)) / 1000);
+
+        timerElement.innerHTML = minutes + "m " + seconds + "s ";
+        
+        if (distance < 60000) { // Red warning for last minute
+            timerElement.classList.add("text-red-600", "font-bold", "animate-pulse");
+        }
+    }
+
+    const timerInterval = setInterval(updateTimer, 1000);
+    updateTimer(); 
+    
+    function log(msg) {
+        const time = new Date().toLocaleTimeString();
+        statusLog.innerHTML += `<div>[${time}] ${msg}</div>`;
+        statusLog.scrollTop = statusLog.scrollHeight;
+    }
+
+    // Access Webcam & Audio
+    async function startCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+            video.srcObject = stream;
+            log("Camera & Microphone started successfully.");
+            
+
+            startMonitoring();
+            startAudioMonitoring(stream);
+            loadFaceModel(); // Start Face Tracking
+            
+        } catch (err) {
+            log("Error accessing devices: " + err);
+            alert("Camera and Microphone access are required.");
+        }
+    }
+
+    let faceModel = null;
+    const overlayCanvas = document.getElementById('face-overlay');
+    const overlayCtx = overlayCanvas.getContext('2d');
+
+    async function loadFaceModel() {
+        try {
+            log("Loading Face Tracking Model...");
+            faceModel = await blazeface.load();
+            log("Face Tracking Active.");
+            detectFaces();
+        } catch (err) {
+            log("Error loading face model: " + err);
+        }
+    }
+
+    async function detectFaces() {
+        if (!faceModel) return;
+
+        if (video.readyState === 4) { // Video is ready
+            // Ensure overlay matches video dimensions
+            if (overlayCanvas.width !== video.videoWidth || overlayCanvas.height !== video.videoHeight) {
+                overlayCanvas.width = video.videoWidth;
+                overlayCanvas.height = video.videoHeight;
+            }
+
+            const predictions = await faceModel.estimateFaces(video, false);
+
+            overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+            if (predictions.length > 0) {
+                predictions.forEach(prediction => {
+                    const start = prediction.topLeft;
+                    const end = prediction.bottomRight;
+                    const size = [end[0] - start[0], end[1] - start[1]];
+                    
+                    // Landmarks: 0: rightEye, 1: leftEye, 2: nose, 3: mouth, 4: rightEar, 5: leftEar
+                    const landmarks = prediction.landmarks;
+                    const nose = landmarks[2];
+                    const rightEar = landmarks[4];
+                    const leftEar = landmarks[5];
+
+                    // Simple Head Turn Calculation (Yaw)
+                    // Calculate distance from nose to ears
+                    const distToRightEar = Math.abs(nose[0] - rightEar[0]);
+                    const distToLeftEar = Math.abs(nose[0] - leftEar[0]);
+                    const totalDist = distToRightEar + distToLeftEar;
+                    
+                    // Ratio: 0.5 is center. < 0.3 or > 0.7 implies looking sideways
+                    const ratio = distToRightEar / totalDist;
+                    
+                    let isLookingAway = false;
+                    let color = "#00FF00"; // Green
+
+                    if (ratio < 0.25 || ratio > 0.75) {
+                        isLookingAway = true;
+                        color = "#FF0000"; // Red
+                    }
+
+                    // Draw Box
+                    overlayCtx.beginPath();
+                    overlayCtx.lineWidth = 3;
+                    overlayCtx.strokeStyle = color;
+                    overlayCtx.rect(start[0], start[1], size[0], size[1]);
+                    overlayCtx.stroke();
+                    
+                    // Log event if looking away (debounce this in real app, simplistic here)
+                    if (isLookingAway) {
+                         // Drawing text
+                        overlayCtx.fillStyle = color;
+                        overlayCtx.font = "16px Arial";
+                        overlayCtx.fillText("LOOKING AWAY", start[0], start[1] - 5);
+                        
+                        // Optional: Debounce and log to backend
+                         if (Math.random() < 0.05) { // 5% chance to log per frame to avoid flooding
+                             reportEvent("Looking Away"); 
+                         }
+                    }
+                });
+            }
+        }
+        
+        // Loop
+        requestAnimationFrame(detectFaces);
+    }
+
+    // Audio Analysis
+    function startAudioMonitoring(stream) {
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        const analyser = audioContext.createAnalyser();
+        const microphone = audioContext.createMediaStreamSource(stream);
+        const scriptProcessor = audioContext.createScriptProcessor(2048, 1, 1);
+
+        analyser.smoothingTimeConstant = 0.8;
+        analyser.fftSize = 1024;
+
+        microphone.connect(analyser);
+        analyser.connect(scriptProcessor);
+        scriptProcessor.connect(audioContext.destination);
+        
+        // Noise Threshold
+        const NOISE_THRESHOLD = 0.15; // Adjustable
+        let consecutiveNoise = 0;
+
+        scriptProcessor.onaudioprocess = function() {
+            const array = new Uint8Array(analyser.frequencyBinCount);
+            analyser.getByteFrequencyData(array);
+            let values = 0;
+            const length = array.length;
+            for (let i = 0; i < length; i++) {
+                values += (array[i]);
+            }
+            const average = values / length;
+            
+            // Normalize to 0-1大致 (255 is max byte)
+            const volume = average / 255; 
+
+            if (volume > NOISE_THRESHOLD) {
+                consecutiveNoise++;
+                // If noise persists for ~1 second (approx 20-25 process calls depending on sample rate)
+                if (consecutiveNoise > 20) {
+                    reportEvent("High Background Noise / Talking");
+                    consecutiveNoise = 0; // Reset to avoid flooding
+                }
+            } else {
+                 consecutiveNoise = Math.max(0, consecutiveNoise - 1);
+            }
+        };
+    }
+
+    function reportEvent(eventType) {
+        log(`🔊 Alert: ${eventType}`);
+        
+        fetch('/monitoring/log_event/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                submission_id: submissionId,
+                event_type: eventType,
+                confidence: 0.85
+            })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if(data.status !== 'success') console.error("Log failed");
+        });
+    }
+
+    // Capture and Upload Snapshot
+    function takeSnapshot() {
+        const context = canvas.getContext('2d');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        
+        const dataURL = canvas.toDataURL('image/jpeg', 0.7); // 0.7 quality
+        
+        // Send to backend
+        const formData = new FormData();
+        formData.append('submission_id', submissionId);
+        formData.append('image', dataURL);
+        
+        fetch('/monitoring/upload_snapshot/', {
+            method: 'POST',
+            body: formData
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.status === 'success') {
+                if (data.event !== 'Normal') {
+                    log(`⚠️ Alert: ${data.event}`);
+                }
+            } else {
+                log("Upload failed: " + data.error);
+            }
+        })
+        .catch(error => {
+            log("Network error: " + error);
+        });
+    }
+
+    function startMonitoring() {
+        // Take snapshot every 5 seconds
+        setInterval(takeSnapshot, 5000);
+        log("Monitoring started (Interval: 5s)");
+    }
+
+    // Start on load
+    window.addEventListener('load', () => {
+        startCamera();
+        startScreenShare();
+    });
+
+    // Screen Sharing
+    async function startScreenShare() {
+        try {
+            const stream = await navigator.mediaDevices.getDisplayMedia({
+                video: { mediaSource: 'screen' } // Request screen sharing
+            });
+
+            // Validate "Entire Screen"
+            const track = stream.getVideoTracks()[0];
+            const settings = track.getSettings();
+
+            // Note: displaySurface property support varies by browser. 
+            // Chrome/Edge: 'monitor', Firefox: 'monitor' (sometimes).
+            // If undefined, we can't strict check easily without extensive browser detection.
+            // But if it exists and is NOT 'monitor', we flag it.
+            
+            console.log("Display Surface:", settings.displaySurface);
+
+            if (settings.displaySurface && settings.displaySurface !== 'monitor') {
+                alert("Security Alert: You MUST share your ENTIRE SCREEN. Partial sharing is not allowed.");
+                track.stop(); // Stop stream
+                window.location.reload(); // Force reload to retry
+                return;
+            }
+
+            // Create hidden video element for screen capture
+            const screenVideo = document.createElement('video');
+            screenVideo.srcObject = stream;
+            screenVideo.play();
+            
+            // Monitor if user stops sharing
+            track.onended = () => {
+                alert("Screen sharing stopped! The exam will be terminated if not resumed.");
+                reportEvent("Screen Sharing Stopped");
+                // Ideally, force them to restart it
+                startScreenShare();
+            };
+
+            log("Screen Sharing Active (Entire Screen).");
+            
+            // Start capturing screen snapshots
+            setInterval(() => takeScreenSnapshot(screenVideo), 10000); // Every 10s
+
+        } catch (err) {
+            log("Error starting screen share: " + err);
+            alert("Screen sharing is REQUIRED to take this exam.");
+        }
+    }
+
+    function takeScreenSnapshot(screenVideo) {
+        if (!screenVideo || screenVideo.readyState !== 4) return;
+
+        const context = canvas.getContext('2d');
+        canvas.width = screenVideo.videoWidth;
+        canvas.height = screenVideo.videoHeight;
+        context.drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
+        
+        const dataURL = canvas.toDataURL('image/jpeg', 0.5); // Lower quality for screen
+        
+        const formData = new FormData();
+        formData.append('submission_id', submissionId);
+        formData.append('image', dataURL);
+        formData.append('image_type', 'screen'); // Flag as screen
+        
+        fetch('/monitoring/upload_snapshot/', {
+            method: 'POST',
+            body: formData
+        }).then(r => r.json()).then(d => {
+             if(d.status !== 'success') console.log("Screen upload failed");
+        });
+    }
+
+</script>
+{% endblock %}
